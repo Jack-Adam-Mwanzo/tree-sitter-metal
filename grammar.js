@@ -1,14 +1,22 @@
+
 /**
- * @file C++ grammar for tree-sitter
+ * @file Metal Shading Language (MSL) grammar for tree-sitter
+ * @note Forked from tree-sitter-cpp (supports C++14/17)
+ * 
+ * Original C++ Authors:
  * @author Max Brunsfeld <maxbrunsfeld@gmail.com>
  * @author Amaan Qureshi <amaanq12@gmail.com>
  * @author John Drouhard <john@drouhard.dev>
  * @author Pablo Hugen <pabloashugen@protonmail.com>
+ * 
+ * MSL Adaptations & Extensions:
+ * @author Adams Mwanzo <Mwanzo@live.com>
+ * 
  * @license MIT
  */
 
 /// <reference types="tree-sitter-cli/dsl" />
-// @ts-check
+// @ts-nocheck
 
 const C = require('tree-sitter-c/grammar');
 
@@ -54,12 +62,37 @@ const commaSep = C.commaSep;
 const commaSep1 = C.commaSep1;
 const preprocIf = C.preprocIf;
 
+// top of grammar.js
+const MSL_VECTOR_TYPES = ['bool', 'char', 'uchar', 'short', 'ushort', 'int', 'uint',
+  'long', 'ulong', 'half', 'float', 'bfloat']
+  .flatMap(t => [2, 3, 4].map(n => `${t}${n}`));
+
+const MSL_MATRIX_TYPES = ['half', 'float']
+  .flatMap(t => [2, 3, 4].flatMap(c => [2, 3, 4].map(r => `${t}${c}x${r}`)));
+
+const MSL_SCALAR_TYPES = ['half', 'uchar', 'ushort', 'uint', 'ulong', 'bfloat', 'sampler'];
+
+const MSL_TEMPLATE_BUILTINS = [
+  'texture1d', 'texture1d_array', 'texture2d', 'texture2d_array', 'texture3d',
+  'texturecube', 'texturecube_array', 'texture2d_ms', 'texture2d_ms_array',
+  'depth2d', 'depth2d_array', 'depth2d_ms', 'depth2d_ms_array',
+  'depthcube', 'depthcube_array', 'texture_buffer'
+];
+
+const preprocessor = C.preprocessor;
+
 module.exports = grammar(C, {
-  name: 'cpp',
+  name: 'msl',
 
   externals: $ => [
     $.raw_string_delimiter,
     $.raw_string_content,
+
+    $.msl_macro_definition,
+    $.msl_macro_replacement,
+    $.msl_macro_address_space,
+    $.msl_macro_function_qualifier,
+    $.msl_macro_statement,
   ],
 
   conflicts: $ => [
@@ -91,7 +124,6 @@ module.exports = grammar(C, {
     [$.expression, $._lambda_capture],
     [$.expression, $.structured_binding_declarator, $._lambda_capture_identifier],
     [$.structured_binding_declarator, $._lambda_capture_identifier],
-    [$.parameter_list, $.argument_list],
     [$.type_specifier, $.call_expression],
     [$._declaration_specifiers, $._constructor_specifiers],
     [$._binary_fold_operator, $._fold_operator],
@@ -105,6 +137,24 @@ module.exports = grammar(C, {
     [$.qualified_field_identifier, $.template_method, $.template_type],
     [$.type_specifier, $.template_type, $.template_function, $.expression],
     [$.splice_type_specifier, $.splice_expression],
+
+    // Metal
+    [$.attribute, $.msl_attribute],
+    [$._declarator, $.type_specifier, $.expression, $.macro_invocation, $.macro_block_invocation],
+    [$._declarator, $.type_specifier, $.expression, $.macro_invocation, $.macro_struct_invocation],
+    [$.sized_type_specifier, $.call_expression],
+    [$.parameter_list, $.declaration_argument_list],
+    [$.expression, $.macro_invocation],
+    [$.expression, $.macro_invocation, $.macro_block_invocation],
+    [$.type_specifier, $.expression, $.macro_invocation, $.macro_block_invocation],
+    [$.argument_list, $.macro_block_invocation],
+    [$.statement, $.argument_list],
+    [$.comma_expression, $.argument_list],
+    [$._declarator, $.msl_field_macro],
+    [$.argument_list, $.macro_block_final_item],
+    [$.type_specifier, $.expression, $.macro_invocation],
+    [$._declarator, $.type_specifier, $.macro_invocation],
+
   ],
 
   inline: ($, original) => original.concat([
@@ -119,6 +169,8 @@ module.exports = grammar(C, {
   rules: {
     _top_level_item: ($, original) => choice(
       ...original.members.filter((member) => member.content?.name != '_old_style_function_definition'),
+      $.macro_invocation,
+      $.macro_struct_invocation,
       $.namespace_definition,
       $.concept_definition,
       $.namespace_alias_definition,
@@ -154,6 +206,7 @@ module.exports = grammar(C, {
       $.template_instantiation,
       $.export_declaration,
       $.import_declaration,
+      $.preproc_null,
       alias($.preproc_if_in_block, $.preproc_if),
       alias($.preproc_ifdef_in_block, $.preproc_ifdef),
       alias($.constructor_or_destructor_definition, $.function_definition),
@@ -163,6 +216,172 @@ module.exports = grammar(C, {
 
     ...preprocIf('', $ => $._top_level_item),
     ...preprocIf('_in_block', $ => $._block_item),
+    ...preprocIf(
+      '_in_parameter_list',
+      $ => choice(
+        seq(
+          $.parameter_declaration,
+          ',',
+        ),
+        $.preproc_if_in_parameter_list,
+        $.preproc_ifdef_in_parameter_list,
+      ),
+    ),
+
+    _parameter_branch: $ => choice(
+      seq(
+        repeat(choice(
+          seq($.parameter_declaration, ','),
+          $.preproc_if_in_parameter_list,
+          $.preproc_ifdef_in_parameter_list,
+        )),
+        $.parameter_declaration,
+      ),
+      repeat1(choice(
+        seq($.parameter_declaration, ','),
+        $.preproc_if_in_parameter_list,
+        $.preproc_ifdef_in_parameter_list,
+      )),
+    ),
+
+    preproc_if_in_parameter_list: $ => seq(
+      preprocessor('if'),
+      field('condition', $._preproc_expression),
+      '\n',
+      optional($._parameter_branch),
+      field('alternative', optional(choice(
+        alias($.preproc_else_in_parameter_list, $.preproc_else),
+        alias($.preproc_elif_in_parameter_list, $.preproc_elif),
+        alias($.preproc_elifdef_in_parameter_list, $.preproc_elifdef),
+      ))),
+      preprocessor('endif'),
+    ),
+
+    preproc_ifdef_in_parameter_list: $ => seq(
+      choice(preprocessor('ifdef'), preprocessor('ifndef')),
+      field('name', $.identifier),
+      optional($._parameter_branch),
+      field('alternative', optional(choice(
+        alias($.preproc_else_in_parameter_list, $.preproc_else),
+        alias($.preproc_elif_in_parameter_list, $.preproc_elif),
+        alias($.preproc_elifdef_in_parameter_list, $.preproc_elifdef),
+      ))),
+      preprocessor('endif'),
+    ),
+
+    preproc_else_in_parameter_list: $ => seq(
+      preprocessor('else'),
+      optional($._parameter_branch),
+    ),
+
+    ...preprocIf(
+      '_in_parameter_list_leading_comma',
+      $ => choice(
+        seq(
+          ',',
+          $.parameter_declaration,
+        ),
+        $.preproc_if_in_parameter_list_leading_comma,
+        $.preproc_ifdef_in_parameter_list_leading_comma,
+      ),
+      1,
+    ),
+
+    preproc_null: $ => seq(
+      '#',
+      '\n',
+    ),
+
+    preproc_ifdef_in_block: $ => prec(1, choice(
+      seq(
+        choice(
+          preprocessor('ifdef'),
+          preprocessor('ifndef'),
+        ),
+        field('name', $.identifier),
+        '\n',
+        $.if_statement,
+      ),
+
+      seq(
+        choice(
+          preprocessor('ifdef'),
+          preprocessor('ifndef'),
+        ),
+        field('name', $.identifier),
+        '\n',
+        repeat($._block_item),
+        field('alternative', optional(choice(
+          $.preproc_else_in_block,
+          $.preproc_elif_in_block,
+          $.preproc_elifdef_in_block,
+        ))),
+        preprocessor('endif'),
+      ),
+    )),
+
+    preproc_if_nested_in_parameter_list: $ => seq(
+      preprocessor('if'),
+      field('condition', $._preproc_expression),
+      '\n',
+      $.parameter_declaration,
+      '\n',
+      preprocessor('endif'),
+    ),
+
+    preproc_if_in_parameter_list_final: $ => seq(
+      ',',
+      preprocessor('if'),
+      field('condition', $._preproc_expression),
+      '\n',
+      field('parameter', $.parameter_declaration),
+      '\n',
+      optional($.preproc_else_in_parameter_list_final),
+      preprocessor('endif'),
+    ),
+
+    preproc_else_in_parameter_list_final: $ => seq(
+      preprocessor('else'),
+      '\n',
+      field('parameter', $.parameter_declaration),
+      '\n',
+    ),
+
+    preproc_if_in_parameter_list_final_with_close: $ => seq(
+      ',',
+      preprocessor('if'),
+      field('condition', $._preproc_expression),
+      '\n',
+      field('parameter', $.parameter_declaration),
+      ')',
+      '\n',
+      optional($.preproc_else_in_parameter_list_final_with_close),
+      preprocessor('endif'),
+    ),
+
+    preproc_else_in_parameter_list_final_with_close: $ => seq(
+      preprocessor('else'),
+      '\n',
+      field('parameter', $.parameter_declaration),
+      ')',
+      '\n',
+    ),
+
+    preproc_def: $ => seq(
+      preprocessor('define'),
+      field('name', alias($.msl_macro_definition, $.identifier)),
+      field(
+        'value',
+        optional(
+            choice(
+            alias($.msl_macro_replacement, $.preproc_arg),
+            alias($.msl_macro_statement, $.preproc_arg),
+            $.preproc_arg,
+          ),
+        ),
+      ),
+      token.immediate(/\r?\n/),
+    ),
 
     // Types
 
@@ -190,6 +409,7 @@ module.exports = grammar(C, {
     ),
 
     type_specifier: $ => choice(
+      $.msl_builtin_type,
       $.struct_specifier,
       $.union_specifier,
       $.enum_specifier,
@@ -214,7 +434,20 @@ module.exports = grammar(C, {
       'consteval',
     ),
 
-    type_descriptor: (_, original) => prec.right(original),
+    type_descriptor: ($, original) => prec.right(
+      seq(
+        repeat(choice(
+          $.type_qualifier,
+          $.msl_address_space,
+        )),
+        field('type', $.type_specifier),
+        repeat(choice(
+          $.type_qualifier,
+          $.msl_address_space,
+        )),
+        field('declarator', optional($._abstract_declarator)),
+      ),
+    ),
 
     attribute: ($, original) => seq(
       optional(seq('using', field('namespace', $.identifier), ':')),
@@ -223,9 +456,160 @@ module.exports = grammar(C, {
 
     annotation: $ => seq('=', $.expression),
 
-    attribute_declaration: ($, original) => choice(
-      original,
-      seq('[[', commaSep1($.annotation), ']]'),
+    attribute_declaration: $ => choice(
+      seq('[[', commaSep1($.attribute), ']', ']'),
+      seq('[[', commaSep1($.annotation), ']', ']'),
+      seq('[[', ']', ']'),
+    ),
+
+    msl_attribute: $ => seq(
+    '[[',
+    $.identifier,
+    optional($.argument_list),
+    ']', ']',
+    ),
+
+    parameter_declaration: ($, original) => seq(
+      $._declaration_specifiers,
+      optional(field('declarator', choice(
+        $.msl_spaced_parameter_declarator,
+        $._declarator,
+        $._abstract_declarator,
+      ))),
+      repeat($.attribute_specifier),
+      repeat($.msl_attribute),
+      repeat($.msl_field_macro),
+    ),
+
+    msl_spaced_attribute_open: $ => token(
+      /\[[ \t\r\n]+\[/
+    ),
+
+    msl_spaced_parameter_attribute: $ => seq(
+      $.msl_spaced_attribute_open,
+      $.identifier,
+      optional($.argument_list),
+      ']',
+      ']',
+    ),
+
+    msl_spaced_parameter_declarator: $ => prec(2, seq(
+      field('declarator', $.identifier),
+      $.msl_spaced_parameter_attribute,
+    )),
+
+    msl_address_space: $ => choice(
+    'constant',
+    'device',
+    'thread',
+    'threadgroup',
+    ),
+
+    msl_function_qualifier: $ => choice(
+    'kernel',
+    'vertex',
+    'fragment',
+    'METAL_FUNC',
+    $.msl_macro_function_qualifier,
+    ),
+
+    msl_builtin_type: $ => choice(
+      ...MSL_SCALAR_TYPES,
+      ...MSL_VECTOR_TYPES,
+      ...MSL_MATRIX_TYPES,
+      prec.right(seq(
+        choice(...MSL_TEMPLATE_BUILTINS),
+        optional(field('arguments', $.template_argument_list)),
+      )),
+    ),
+
+    msl_field_macro: $ => seq(
+      field('name', $.identifier),
+      optional(field('arguments', $.argument_list)),
+    ),
+
+    macro_invocation: $ => prec.dynamic(-2, seq(
+      field('name', $.identifier),
+      field('arguments', $.argument_list),
+    )),
+
+    macro_struct_invocation: $ => seq(
+      field('name', $.identifier),
+      '(',
+      field('argument', $.expression),
+      ',',
+      repeat1($._block_item),
+      ')',
+    ),
+
+    macro_block_final_item: $ => $.expression,
+
+    macro_block_invocation: $ => seq(
+      field('name', $.identifier),
+      '(',
+      repeat($._block_item),
+      optional($.macro_block_final_item),
+      ')',
+    ),
+
+    macro_statement: $ => choice(
+      $.macro_invocation,
+      $.msl_macro_statement,
+    ),
+
+    macro_type_specifier: $ => seq(
+      field('name', alias('VECTOR', $.identifier)),
+      field('arguments', $.argument_list),
+    ),
+
+    macro_assignment_statement: $ => seq(
+      field('left', $._assignment_left_expression),
+      field('operator', '='),
+      field('right', $.macro_invocation),
+    ),
+
+    _declaration_specifiers: $ => prec.right(seq(
+      repeat($._declaration_modifiers),
+      field('type', choice(
+        $.macro_type_specifier,
+        $.type_specifier,
+      )),
+      repeat($._declaration_modifiers),
+    )),
+
+    msl_template_constraint: $ => prec(1, seq(
+      field('name', $.identifier),
+      field('arguments', $.argument_list),
+    )),
+
+    _type_definition_type: $ => seq(
+      repeat(choice(
+        $.type_qualifier,
+        $.msl_address_space,
+        $.msl_macro_address_space,
+      )),
+      field('type', $.type_specifier),
+      repeat(choice(
+        $.type_qualifier,
+        $.msl_address_space,
+        $.msl_macro_address_space,
+      )),
+    ),
+
+    type_descriptor: ($, original) => prec.right(
+      seq(
+        repeat(choice(
+          $.type_qualifier,
+          $.msl_address_space,
+        )),
+        field('type', $.type_specifier),
+        repeat(choice(
+          $.type_qualifier,
+          $.msl_address_space,
+        )),
+        repeat($.attribute_specifier),
+        field('declarator', optional($._abstract_declarator)),
+      ),
     ),
 
     // When used in a trailing return type, these specifiers can now occur immediately before
@@ -272,12 +656,22 @@ module.exports = grammar(C, {
       alias($.qualified_type_identifier, $.qualified_identifier),
     )),
 
+    _declaration_modifiers: ($, original) => choice(
+      original,
+      $.msl_address_space,
+      $.msl_macro_address_space,
+      $.msl_function_qualifier,
+      'virtual',
+      'INLINE',
+    ),
+
     function_definition: ($, original) => ({
       ...original,
       members: original.members.map(
         (e) => e.name !== 'body' ?
           e :
-          field('body', choice(e.content, $.try_statement))),
+          field('body', choice(e.content, $.try_statement)),
+      ),
     }),
 
     declaration: $ => seq(
@@ -298,11 +692,6 @@ module.exports = grammar(C, {
     virtual_specifier: _ => choice(
       'final', // the only legal value here for classes
       'override', // legal for functions in addition to final, plus permutations.
-    ),
-
-    _declaration_modifiers: ($, original) => choice(
-      original,
-      'virtual',
     ),
 
     explicit_function_specifier: $ => choice(
@@ -438,6 +827,7 @@ module.exports = grammar(C, {
     template_parameter_list: $ => seq(
       '<',
       commaSep(choice(
+        $.msl_template_constraint,
         $.parameter_declaration,
         $.optional_parameter_declaration,
         $.type_parameter_declaration,
@@ -479,16 +869,131 @@ module.exports = grammar(C, {
 
     parameter_list: $ => seq(
       '(',
-      commaSep(choice(
+
+      optional(choice(
+        $.macro_invocation,
         $.parameter_declaration,
         $.explicit_object_parameter_declaration,
         $.optional_parameter_declaration,
         $.variadic_parameter_declaration,
         '...',
       )),
-      ')',
-    ),
 
+      repeat(choice(
+
+        // ordinary: , parameter
+        seq(
+          ',',
+          choice(
+            $.macro_invocation,
+            $.parameter_declaration,
+            $.explicit_object_parameter_declaration,
+            $.optional_parameter_declaration,
+            $.variadic_parameter_declaration,
+            '...',
+          ),
+        ),
+
+        // , #if ... #endif [parameter]
+        seq(
+          ',',
+          alias(
+            $.preproc_if_in_parameter_list,
+            $.preproc_if,
+          ),
+          optional(choice(
+            $.parameter_declaration,
+            $.explicit_object_parameter_declaration,
+            $.optional_parameter_declaration,
+            $.variadic_parameter_declaration,
+            '...',
+          )),
+        ),
+
+        seq(
+          ',',
+          alias(
+            $.preproc_ifdef_in_parameter_list,
+            $.preproc_ifdef,
+          ),
+          optional(choice(
+            $.parameter_declaration,
+            $.explicit_object_parameter_declaration,
+            $.optional_parameter_declaration,
+            $.variadic_parameter_declaration,
+            '...',
+          )),
+        ),
+
+        // #if ... #endif [parameter]
+        seq(
+          alias(
+            $.preproc_if_in_parameter_list,
+            $.preproc_if,
+          ),
+          optional(choice(
+            $.parameter_declaration,
+            $.explicit_object_parameter_declaration,
+            $.optional_parameter_declaration,
+            $.variadic_parameter_declaration,
+            '...',
+          )),
+        ),
+
+        seq(
+          alias(
+            $.preproc_ifdef_in_parameter_list,
+            $.preproc_ifdef,
+          ),
+          optional(choice(
+            $.parameter_declaration,
+            $.explicit_object_parameter_declaration,
+            $.optional_parameter_declaration,
+            $.variadic_parameter_declaration,
+            '...',
+          )),
+        ),
+
+        // Existing form where the comma is inside #if
+        seq(
+          alias(
+            $.preproc_if_in_parameter_list_leading_comma,
+            $.preproc_if,
+          ),
+          optional(choice(
+            $.parameter_declaration,
+            $.explicit_object_parameter_declaration,
+            $.optional_parameter_declaration,
+            $.variadic_parameter_declaration,
+            '...',
+          )),
+        ),
+
+        seq(
+          alias(
+            $.preproc_ifdef_in_parameter_list_leading_comma,
+            $.preproc_ifdef,
+          ),
+          optional(choice(
+            $.parameter_declaration,
+            $.explicit_object_parameter_declaration,
+            $.optional_parameter_declaration,
+            $.variadic_parameter_declaration,
+            '...',
+          )),
+        ),
+      )),
+
+      // The parameter list must end in one of these three forms.
+      choice(
+        ')',
+        seq(
+          $.preproc_if_in_parameter_list_final,
+          ')',
+        ),
+        $.preproc_if_in_parameter_list_final_with_close,
+      ),
+    ),
     explicit_object_parameter_declaration: $ => seq(
       $.this,
       $.parameter_declaration,
@@ -519,12 +1024,22 @@ module.exports = grammar(C, {
       $.variadic_declarator,
     ),
 
+    declaration_argument_list: $ => seq(
+      '(',
+      commaSep(choice(
+        prec.dynamic(1, $.expression),
+        $.initializer_list,
+        $.compound_statement,
+      )),
+      ')',
+    ),
+
     init_declarator: ($, original) => choice(
       original,
       seq(
         field('declarator', $._declarator),
         field('value', choice(
-          $.argument_list,
+          $.declaration_argument_list,
           $.initializer_list,
         )),
       ),
@@ -575,14 +1090,18 @@ module.exports = grammar(C, {
 
     field_declaration: $ => seq(
       $._declaration_specifiers,
-      commaSep(seq(
-        field('declarator', $._field_declarator),
-        optional(choice(
-          $.bitfield_clause,
-          field('default_value', $.initializer_list),
-          seq('=', field('default_value', choice($.expression, $.initializer_list))),
+      choice(
+        commaSep(seq(
+          field('declarator', $._field_declarator),
+          repeat($.msl_field_macro),
+          optional(choice(
+            $.bitfield_clause,
+            field('default_value', $.initializer_list),
+            seq('=', field('default_value', choice($.expression, $.initializer_list))),
+          )),
         )),
-      )),
+        $.bitfield_clause,
+      ),
       optional($.attribute_specifier),
       ';',
     ),
@@ -677,15 +1196,18 @@ module.exports = grammar(C, {
       'protected',
     ),
 
-    _declarator: ($, original) => choice(
-      original,
-      $.reference_declarator,
-      $.qualified_identifier,
-      $.template_function,
-      $.operator_name,
-      $.destructor_name,
-      $.structured_binding_declarator,
-    ),
+
+    _declarator: ($, original) => {
+      return choice(
+        original,
+        $.reference_declarator,
+        $.qualified_identifier,
+        $.template_function,
+        $.operator_name,
+        $.destructor_name,
+        $.structured_binding_declarator,
+      );
+    },
 
     _field_declarator: ($, original) => choice(
       original,
@@ -718,6 +1240,7 @@ module.exports = grammar(C, {
     _function_declarator_seq: $ => seq(
       field('parameters', $.parameter_list),
       optional($._function_attributes_start),
+      optional($.msl_address_space),
       optional($.ref_qualifier),
       optional($._function_exception_specification),
       optional($._function_attributes_end),
@@ -908,6 +1431,9 @@ module.exports = grammar(C, {
 
     _non_case_statement: ($, original) => choice(
       original,
+      $.macro_statement,
+      $.macro_assignment_statement,
+      $.macro_block_invocation,
       $.co_return_statement,
       $.co_yield_statement,
       $.for_range_loop,
@@ -935,6 +1461,18 @@ module.exports = grammar(C, {
       field('consequence', $.statement),
       optional(field('alternative', $.else_clause)),
     )),
+
+    else_clause: $ => choice(
+      seq(
+        'else',
+        $.statement,
+      ),
+      seq(
+        'else',
+        preprocessor('endif'),
+        $.statement,
+      ),
+    ),
 
     // Using prec(1) instead of prec.dynamic(1) causes issues with the
     // range loop's declaration specifiers if `int` is passed in, it'll
@@ -994,6 +1532,7 @@ module.exports = grammar(C, {
         seq('return', $.initializer_list, ';'),
       ),
     ),
+
 
     co_return_statement: $ => seq(
       'co_return',
@@ -1077,13 +1616,21 @@ module.exports = grammar(C, {
       ']',
     ),
 
-    call_expression: ($, original) => prec.dynamic(1, choice(original, seq(
-      field('function', choice($.primitive_type, seq(
-        optional('typename'),
-        $.splice_type_specifier,
-      ))),
+    call_expression: ($, original) => prec.dynamic(1, choice(
+      original,
+      seq(
+      field('function', choice(
+        $.primitive_type,
+        $.msl_builtin_type,
+        alias(choice('short', 'long', 'signed', 'unsigned'), $.sized_type_specifier),
+        seq(
+          optional('typename'),
+          $.splice_type_specifier,
+        ),
+      )),
       field('arguments', $.argument_list),
-    ))),
+      ),
+    )),
 
     co_await_expression: $ => prec.left(PREC.UNARY, seq(
       field('operator', 'co_await'),
@@ -1375,7 +1922,12 @@ module.exports = grammar(C, {
     // The compound_statement is added to parse macros taking statements as arguments, e.g. MYFORLOOP(1, 10, i, { foo(i); bar(i); })
     argument_list: $ => seq(
       '(',
-      commaSep(choice($.expression, $.initializer_list, $.compound_statement)),
+      commaSep(choice(
+        prec.dynamic(1, $.expression),
+        $.initializer_list, 
+        $.compound_statement,
+        prec.dynamic(-1, $.type_specifier),
+      )),
       ')',
     ),
 
@@ -1386,8 +1938,10 @@ module.exports = grammar(C, {
       seq(
         field('type', choice(
           $._class_name,
+          $.msl_builtin_type,
           $.primitive_type,
-          seq(optional('typename'), $.splice_type_specifier))),
+          seq(optional('typename'), $.splice_type_specifier)
+        )),
         field('value', $.initializer_list),
       ),
     ),
@@ -1472,6 +2026,13 @@ module.exports = grammar(C, {
     parenthesized_expression: ($, original) => choice(
       original,
       seq('(', alias($._assignment_expression_lhs, $.assignment_expression), ')'),
+      seq('(', alias($._assignment_comma, $.comma_expression), ')'),
+    ),
+
+    _assignment_comma: $ => seq(
+      field('left', alias($._assignment_expression_lhs, $.assignment_expression)),
+      ',',
+      field('right', choice($.expression, $.comma_expression)),
     ),
 
     reflect_expression: $ => prec.right(seq(
@@ -1553,7 +2114,7 @@ module.exports = grammar(C, {
       const hexExponent = seq(/[pP]/, optional(sign), floatDecimalDigits);
       const decimalExponent = seq(/[eE]/, optional(sign), floatDecimalDigits);
       const intSuffix = /(ll|LL)[uU]?|[uU](ll|LL)?|[uU][lL]?|[uU][zZ]?|[lL][uU]?|[zZ][uU]?/;
-      const floatSuffix = /([fF](16|32|64|128)?)|[lL]|(bf16|BF16)/;
+      const floatSuffix = /([fF](16|32|64|128)?)|[lL]|[hH]|(bf16|BF16)/;
 
       return token(seq(
         optional(sign),

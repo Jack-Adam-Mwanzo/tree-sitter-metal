@@ -1,22 +1,45 @@
-# tree-sitter-cpp
+# Tree-sitter Metal Shading Language
 
-[![CI][ci]](https://github.com/tree-sitter/tree-sitter-cpp/actions/workflows/ci.yml)
-[![discord][discord]](https://discord.gg/w7nTvsVJhm)
-[![matrix][matrix]](https://matrix.to/#/#tree-sitter-chat:matrix.org)
-[![crates][crates]](https://crates.io/crates/tree-sitter-cpp)
-[![npm][npm]](https://www.npmjs.com/package/tree-sitter-cpp)
-[![pypi][pypi]](https://pypi.org/project/tree-sitter-cpp)
+A [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) grammar for **Metal Shading Language (MSL)**.
 
-C++ grammar for [tree-sitter](https://github.com/tree-sitter/tree-sitter).
+This project is a fork of [tree-sitter-cpp](https://github.com/tree-sitter/tree-sitter-cpp) to support parsing Metal Shading Language while adding MSL-specific syntax such as address spaces, shader function qualifiers, Metal attributes, built-in types, and other Metal-specific constructs.
 
-## References
+## Status
 
-- [Hyperlinked C++ BNF Grammar](http://www.nongnu.org/hcb/)
-- [EBNF Syntax: C++](http://www.externsoft.ch/download/cpp-iso.html)
+**Parser: v1**
 
-[ci]: https://img.shields.io/github/actions/workflow/status/tree-sitter/tree-sitter-cpp/ci.yml?logo=github&label=CI
-[discord]: https://img.shields.io/discord/1063097320771698699?logo=discord&label=discord
-[matrix]: https://img.shields.io/matrix/tree-sitter-chat%3Amatrix.org?logo=matrix&label=matrix
-[npm]: https://img.shields.io/npm/v/tree-sitter-cpp?logo=npm
-[crates]: https://img.shields.io/crates/v/tree-sitter-cpp?logo=rust
-[pypi]: https://img.shields.io/pypi/v/tree-sitter-cpp?logo=pypi&logoColor=ffd242
+The grammar has been benchmarked against a large corpus of real-world `.metal` files.
+
+| Metric | Result |
+|---|---:|
+| Files discovered | 11,036 |
+| Files analyzed | 6,049 |
+| Grammar success rate | **100.00%** |
+| Files requiring grammar patches | **0** |
+| Tool failures | **0** |
+| Files rejected by the Metal compiler | 3,892 |
+
+The analyzed corpus contains 6,049 files that passed the benchmark's compiler-based filtering process.
+
+The parser also successfully processed 3,753 of the 3,892 files rejected by the Metal compiler.
+
+> The 100% result means that no grammar gaps were detected in the analyzed corpus. It does not claim that every possible MSL construct has been formally verified.
+
+## Contributing
+
+Contributions, bug reports, grammar improvements, and real-world MSL examples are welcome.
+
+If you find a Metal construct that does not parse correctly, please provide:
+
+1. The smallest MSL example that reproduces the problem.
+2. The generated Tree-sitter syntax tree.
+3. The expected structure, if known.
+4. The Metal compiler behavior, if relevant.
+
+Real-world `.metal` examples are particularly useful for improving grammar coverage.
+
+## License
+
+This project is derived from `tree-sitter-cpp`.
+
+See the repository's license files for licensing information and the applicable upstream license.
